@@ -124,12 +124,16 @@ def test_where_to_watch_and_watchlist(client):
     assert opt['plan'][0]['provider'] == 'Netflix'
 
 
-def test_recommendations_pipeline(client):
+def test_recommendations_pipeline(client, monkeypatch, tmp_path):
     with appmod.app.app_context():
         for i in FILMS:
             movies.get_movie(f'tmdb_{i}', enrich=False)
         import scripts.build_similarity as bs
-        assert bs.run()['content_pairs'] > 0
+        # The tiny API fixture represents two MovieLens users who liked both space films.
+        sample = [(f'ml:{user}', f'{movie:07d}', 10) for user in (1, 2) for movie in (1, 2)]
+        monkeypatch.setattr(bs, 'read_movielens', lambda folder, ids, max_users: sample)
+        stats = bs.run(tmp_path)
+        assert stats['content_pairs'] > 0 and stats['collab_pairs'] == 2
         db.session.add(MovieRating(user_id=1, movie_id='0000001', movie_title='Space One', rating=10, genres='Sci-Fi'))
         db.session.commit()
     recs = client.get('/api/recommendations').get_json()
