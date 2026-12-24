@@ -16,6 +16,11 @@ jobs:
       # MovieLens is downloaded here on every run instead of being committed: its licence does not
       # allow redistributing the data. Without it the collaborative model would be rebuilt from your
       # own (few) ratings only and would overwrite the better MovieLens-trained one.
+      - name: Refresh CA certificates
+        run: |
+          sudo apt-get update
+          sudo apt-get install --reinstall -y ca-certificates
+          sudo update-ca-certificates
       - name: Download MovieLens
         run: |
           curl -fsSL -o ml.zip https://files.grouplens.org/datasets/movielens/ml-latest-small.zip
