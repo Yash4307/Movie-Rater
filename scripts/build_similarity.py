@@ -1,13 +1,13 @@
 """Train the recommender offline and store the results in MySQL (movie_similarity).
 
     pip install -r requirements-ml.txt
-    python scripts/train.py                       # normal entry point (adds a report)
-    python scripts/build_similarity.py            # just this step
+    python scripts/train.py --movielens data/ml-latest-small
+    python scripts/build_similarity.py --movielens data/ml-latest-small
 
 content : TF-IDF over genres / keywords / director+cast / overview -> cosine similarity.
           Works from day one and needs no ratings.
 collab  : item-item similarity on mean-centred ratings. Ratings come from your own users and,
-          optionally, a MovieLens download (--movielens), which gives real "people who liked X
+          the required MovieLens dataset (--movielens), which gives real "people who liked X
           also liked Y" signal even while your own user base is tiny.
 The web app never trains anything; it only reads the rows saved here.
 """
@@ -159,51 +159,54 @@ def top_pairs(ids, S, source, min_score):
     return [(ids[i], ids[j], float(T[i, j]), source) for i, j in zip(rows, cols)]
 
 
-def save(source, pairs):
+def _replace_source(source, pairs):
     MovieSimilarity.query.filter_by(source=source).delete()
     for i in range(0, len(pairs), 2000):
         db.session.bulk_insert_mappings(MovieSimilarity, [
             {'movie_id': a, 'similar_id': b, 'score': s, 'source': src} for a, b, s, src in pairs[i:i + 2000]])
-    db.session.commit()
 
 
-def run(movielens=None, max_ml_users=None, collab_mode='likes'):
+def run(movielens, max_ml_users=None, collab_mode='likes'):
     """Trains both similarity tables. Returns a dict of numbers for the report."""
     rows = MovieCache.query.all()
     ids = [r.movie_id for r in rows]
     stats = {'catalog': len(ids)}
 
-    S_content = content_matrix(rows)
-    pairs = top_pairs(ids, S_content, 'content', CONTENT_MIN)
-    save('content', pairs)
-    stats['content_pairs'] = len(pairs)
-    stats['content_covered'] = len({a for a, *_ in pairs})
-
+    tmdb_to_movie = {r.tmdb_id: r.movie_id for r in rows if r.tmdb_id}
+    ml = read_movielens(movielens, tmdb_to_movie, max_users=max_ml_users)
+    if not ml:
+        raise ValueError('No usable MovieLens ratings overlap the catalog.')
+    stats['ml_ratings'] = len(ml)
+    stats['ml_users'] = len({u for u, _, _ in ml})
+    stats['ml_movies'] = len({m for _, m, _ in ml})
     triples = app_ratings()
     stats['app_ratings'] = len(triples)
-    stats['ml_ratings'] = 0
-    if movielens:
-        tmdb_to_movie = {r.tmdb_id: r.movie_id for r in rows if r.tmdb_id}
-        ml = read_movielens(movielens, tmdb_to_movie, max_users=max_ml_users)
-        stats['ml_ratings'], stats['ml_users'] = len(ml), len({u for u, *_ in ml})
-        stats['ml_movies'] = len({m for _, m, _ in ml})
-        triples += ml
-    S_collab = collab_matrix(ids, triples, mode=collab_mode)
-    if S_collab is None:
-        MovieSimilarity.query.filter_by(source='collab').delete()
+    content = top_pairs(ids, content_matrix(rows), 'content', CONTENT_MIN)
+    matrix = collab_matrix(ids, triples + ml, mode=collab_mode)
+    collab = top_pairs(ids, matrix, 'collab', COLLAB_MIN) if matrix is not None else []
+
+    models = {'content': content, 'collab': collab}
+    for source, pairs in models.items():
+        if not pairs:
+            raise ValueError(f'No {source} links were generated.')
+        stats[f'{source}_pairs'] = len(pairs)
+        stats[f'{source}_covered'] = len({a for a, *_ in pairs})
+
+    try:
+        for source, pairs in models.items():
+            _replace_source(source, pairs)
+            if MovieSimilarity.query.filter_by(source=source).count() != len(pairs):
+                raise RuntimeError(f'Unexpected stored link count for {source}.')
         db.session.commit()
-        stats['collab_pairs'] = stats['collab_covered'] = 0
-    else:
-        pairs = top_pairs(ids, S_collab, 'collab', COLLAB_MIN)
-        save('collab', pairs)
-        stats['collab_pairs'] = len(pairs)
-        stats['collab_covered'] = len({a for a, *_ in pairs})
+    except Exception:
+        db.session.rollback()
+        raise
     return stats
 
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--movielens', help='folder containing MovieLens ratings.csv and links.csv')
+    ap.add_argument('--movielens', required=True, help='folder containing MovieLens ratings.csv and links.csv')
     ap.add_argument('--max-ml-users', type=int, default=None)
     ap.add_argument('--collab-mode', choices=['centered', 'likes'], default='likes')
     a = ap.parse_args()

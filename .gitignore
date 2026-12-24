@@ -18,10 +18,11 @@ instance/
 *.sqlite3
 *backup*.sql
 
-# third-party datasets (MovieLens licence forbids redistribution)
+# Local dataset extractions and archives
 data/ml-*/
 ml-latest*/
 *.zip
+!/vendor/movielens/ml-latest-small.zip
 
 # python / tooling
 __pycache__/

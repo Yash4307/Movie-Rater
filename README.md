@@ -82,9 +82,11 @@ Tests: `python -m pip install -r requirements-ml.txt pytest` then `python -m pyt
 
 ```powershell
 python -m pip install -r requirements-ml.txt
-# download ml-latest-small from https://grouplens.org/datasets/movielens/ and unzip it to data/ml-latest-small
+python scripts/prepare_movielens.py
 python scripts/train.py --seed --seed-pages 25 --movielens data/ml-latest-small --evaluate
 ```
+
+The vendored [MovieLens Small archive](https://files.grouplens.org/datasets/movielens/ml-latest-small.zip) is distributed under the [GroupLens usage license and citation](vendor/movielens/README.txt). Preparation verifies its SHA-256 checksum and CSV files. Training requires MovieLens overlap and commits both nonempty similarity sets together.
 
 It writes to whatever `DATABASE_URL` points at, so run it against the database the deployed site uses. A scheduled GitHub Actions job (`.github/workflows/rebuild-recs.yml`) can do this weekly; it needs the repository secrets `DATABASE_URL`, `TMDB_API_KEY`, `OMDB_API_KEY` and `SECRET_KEY`.
 

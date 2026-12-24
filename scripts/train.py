@@ -1,11 +1,10 @@
 """One command to train the recommender and see what it learned.
 
     pip install -r requirements-ml.txt
-    python scripts/train.py --seed                                  # catalog + content model
     python scripts/train.py --seed --seed-pages 25 --movielens data/ml-latest-small --evaluate
 
 --seed          fill movie_cache from TMDB first (needs TMDB_API_KEY; a few minutes)
---movielens DIR optional pretraining data: a downloaded MovieLens 'ml-latest-small' folder
+--movielens DIR required pretraining data: an extracted MovieLens 'ml-latest-small' folder
 --evaluate      also print HitRate@10 against a popularity baseline (needs --movielens)
 Run it locally with DATABASE_URL pointing at the database the website uses (SQLite or Aiven)."""
 import argparse
@@ -29,8 +28,7 @@ def report(stats):
     if stats.get('ml_ratings'):
         src += f" + {stats['ml_ratings']} MovieLens ratings ({stats['ml_users']} users, {stats['ml_movies']} catalog movies)"
     print(f"collab model  : {stats['collab_pairs']} links, covering {stats['collab_covered']} movies  [{src}]")
-    if not stats['collab_pairs']:
-        print('  (no collaborative links yet: needs 2+ users with 2+ ratings each, or --movielens)')
+    print('Both similarity sources committed in one transaction.')
 
 
 def examples(n=4):
@@ -46,26 +44,28 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--seed', action='store_true')
     ap.add_argument('--seed-pages', type=int, default=10)
-    ap.add_argument('--movielens')
+    ap.add_argument('--movielens', required=True)
     ap.add_argument('--max-ml-users', type=int)
     ap.add_argument('--collab-mode', choices=['centered', 'likes'], default='likes',
                     help="'likes' (default, best in the evaluation) = movies co-liked at 4+ stars; "
                          "'centered' = rating-centred similarity")
     ap.add_argument('--evaluate', action='store_true')
+    ap.add_argument('--require-tidb', action='store_true', help='verify the production database before seeding')
     a = ap.parse_args()
     t0 = time.time()
     with app.app_context():
+        if a.require_tidb:
+            if db.engine.dialect.name != 'mysql' or 'tidb' not in db.session.scalar(db.text('SELECT VERSION()')).lower():
+                raise SystemExit('Expected a TiDB database for this rebuild.')
+            print('Verified TiDB training target.')
         if a.seed:
             from scripts.seed_catalog import seed
             seed(a.seed_pages)
+        if a.evaluate:
+            from scripts.evaluate import evaluate, format_results
+            print('\n=== Evaluation ===')
+            print(format_results(evaluate(a.movielens, max_ml_users=a.max_ml_users)))
         stats = run(a.movielens, a.max_ml_users, a.collab_mode)
         report(stats)
         examples()
-        if a.evaluate:
-            if not a.movielens:
-                print('\n--evaluate needs --movielens')
-            else:
-                from scripts.evaluate import evaluate, format_results
-                print('\n=== Evaluation ===')
-                print(format_results(evaluate(a.movielens, max_ml_users=a.max_ml_users)))
     print(f'\nfinished in {time.time() - t0:.0f}s. Restart nothing: the website reads the new rows immediately.')

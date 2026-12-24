@@ -64,6 +64,7 @@ def write_movielens(folder, n_users=200):
 @pytest.fixture()
 def world(tmp_path):
     with appmod.app.app_context():
+        assert str(db.engine.url) == 'sqlite:///:memory:'
         db.drop_all(); db.create_all()
         clusters = build_catalog()
         write_movielens(tmp_path)
@@ -105,13 +106,38 @@ def test_evaluation_beats_popularity(world):
     assert hr['content'] > hr['popularity'] and hr['collab_likes'] > hr['popularity'] + 0.2 and r['pool'] == 120
 
 
-def test_no_ratings_means_content_only_and_stale_collab_is_cleared(world):
-    _, ml = world
-    bs.run(movielens=ml)
-    assert MovieSimilarity.query.filter_by(source='collab').count() > 0
-    stats = bs.run()                                                        # no MovieLens, no user ratings
-    assert stats['collab_pairs'] == 0 and MovieSimilarity.query.filter_by(source='collab').count() == 0
-    assert stats['content_pairs'] > 0
+@pytest.mark.parametrize('failure', ['no_overlap', 'no_collab', 'write_error'])
+def test_failed_rebuild_preserves_both_models(world, monkeypatch, failure):
+    clusters, ml = world
+    first, second = sorted(clusters)[:2]
+    for source in ('content', 'collab'):
+        db.session.add(MovieSimilarity(movie_id=first, similar_id=second, source=source, score=0.125))
+    db.session.commit()
+
+    if failure == 'no_overlap':
+        monkeypatch.setattr(bs, 'read_movielens', lambda *args, **kwargs: [])
+        message = 'No usable MovieLens'
+    elif failure == 'no_collab':
+        monkeypatch.setattr(bs, 'collab_matrix', lambda *args, **kwargs: None)
+        message = 'No collab links'
+    else:
+        insert = db.session.bulk_insert_mappings
+
+        def fail_collab_insert(model, mappings):
+            if mappings[0]['source'] == 'collab':
+                assert MovieSimilarity.query.filter_by(source='content').count() > 1
+                raise RuntimeError('simulated insert failure')
+            insert(model, mappings)
+
+        monkeypatch.setattr(db.session, 'bulk_insert_mappings', fail_collab_insert)
+        message = 'simulated insert failure'
+
+    with pytest.raises((ValueError, RuntimeError), match=message):
+        bs.run(movielens=ml)
+    db.session.remove()
+    assert {(r.source, r.movie_id, r.similar_id, r.score) for r in MovieSimilarity.query} == {
+        (source, first, second, 0.125) for source in ('content', 'collab')
+    }
 
 
 def test_missing_movielens_files_give_a_clear_error(world, tmp_path):
