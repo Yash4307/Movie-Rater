@@ -28,7 +28,8 @@ def report(stats):
     if stats.get('ml_ratings'):
         src += f" + {stats['ml_ratings']} MovieLens ratings ({stats['ml_users']} users, {stats['ml_movies']} catalog movies)"
     print(f"collab model  : {stats['collab_pairs']} links, covering {stats['collab_covered']} movies  [{src}]")
-    print('Both similarity sources committed in one transaction.')
+    print(f"MovieLens cold-start list: {stats['starter_movies']} catalog movies")
+    print('Both similarity sources and the cold-start counts committed in one transaction.')
 
 
 def examples(n=4):
@@ -63,7 +64,7 @@ if __name__ == '__main__':
             seed(a.seed_pages)
         if a.evaluate:
             from scripts.evaluate import evaluate, format_results
-            print('\n=== Evaluation ===')
+            print('\n=== Model comparison on this catalog (use scripts/benchmark.py for the live ranking) ===')
             print(format_results(evaluate(a.movielens, max_ml_users=a.max_ml_users)))
         stats = run(a.movielens, a.max_ml_users, a.collab_mode)
         report(stats)

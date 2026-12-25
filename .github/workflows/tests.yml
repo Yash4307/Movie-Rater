@@ -9,8 +9,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: '3.11', cache: pip}
-      - run: python -m pip install -r requirements-ml.txt pytest
-      - run: python -m pytest -q
+      - run: python -m pip install -r requirements-ml.txt pytest playwright
+      - run: python -m pytest -q tests
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+          OPENBLAS_NUM_THREADS: '1'
+      - name: Reproduce published MovieLens metrics
+        run: |
+          python scripts/benchmark.py --output benchmark-results.json
+          git diff --exit-code -- benchmark-results.json
   audit:
     # Fails if a package the WEB SERVER installs gets a known vulnerability, so you find out early.
     runs-on: ubuntu-latest

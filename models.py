@@ -120,3 +120,10 @@ class MovieSimilarity(db.Model):
     score = db.Column(db.Float, nullable=False)
     source = db.Column(db.String(10), nullable=False)  # 'content' | 'collab'
     __table_args__ = (db.UniqueConstraint('movie_id', 'similar_id', 'source', name='uq_similarity_pair'),)
+
+
+class MovieLensPopularity(db.Model):
+    """Counts from the benchmark dataset, independent of account activity."""
+    __tablename__ = 'movielens_popularity'
+    movie_id = db.Column(db.String(20), primary_key=True)
+    likes = db.Column(db.Integer, nullable=False, index=True)

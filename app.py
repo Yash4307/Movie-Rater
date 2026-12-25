@@ -12,6 +12,7 @@ from flask import Flask, abort, flash, jsonify, redirect, render_template, reque
 from flask_migrate import Migrate
 from sqlalchemy import func, or_
 from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.orm import contains_eager
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from werkzeug.exceptions import HTTPException
@@ -159,7 +160,10 @@ def load_current_user():
     """Re-checks the logged-in account on every request. Without this, a user an admin just
     deleted (or demoted) kept their old session cookie and could carry on, including writing
     new ratings and keeping admin access, until they logged out themselves."""
-    if 'user_id' not in session or request.endpoint in (None, 'static', 'healthz'):
+    if 'user_id' not in session:
+        session.pop('is_admin', None)
+        return None
+    if request.endpoint in (None, 'static', 'healthz'):
         return None
     user = db.session.get(User, session['user_id'])
     if user is None:
@@ -251,10 +255,24 @@ def index():
         return redirect(url_for('login'))
     uid = session['user_id']
 
-    my_ratings = MovieRating.query.filter_by(user_id=uid).order_by(MovieRating.created_at.desc()).all()
+    ratings_query = MovieRating.query.filter_by(user_id=uid)
+    watch_query = Watchlist.query.filter_by(user_id=uid)
+    rated, reviewed, average = ratings_query.with_entities(
+        func.count(MovieRating.id), func.count(func.nullif(func.trim(MovieRating.review), '')),
+        func.avg(MovieRating.rating)).one()
+    watch_count = watch_query.count()
+    page_size = 24
+    rating_pages = max(1, (rated + page_size - 1) // page_size)
+    watch_pages = max(1, (watch_count + page_size - 1) // page_size)
+    rating_page = int_arg('rating_page', 1, 1, rating_pages)
+    watch_page = int_arg('watch_page', 1, 1, watch_pages)
+    my_ratings = (ratings_query.order_by(MovieRating.created_at.desc(), MovieRating.id.desc())
+                  .offset((rating_page - 1) * page_size).limit(page_size).all())
+    my_watchlist = (watch_query.order_by(Watchlist.added_at.desc(), Watchlist.id.desc())
+                    .offset((watch_page - 1) * page_size).limit(page_size).all())
     community_feed = (MovieRating.query.join(User, MovieRating.user_id == User.id)
-                     .order_by(MovieRating.created_at.desc()).limit(10).all())
-    my_watchlist = Watchlist.query.filter_by(user_id=uid).order_by(Watchlist.added_at.desc()).all()
+                      .options(contains_eager(MovieRating.user))
+                      .order_by(MovieRating.created_at.desc(), MovieRating.id.desc()).limit(10).all())
 
     top_movies = db.session.query(
         MovieRating.movie_id, MovieRating.movie_title, MovieRating.poster_url,
@@ -265,9 +283,8 @@ def index():
      .order_by(func.avg(MovieRating.rating).desc(), func.count(MovieRating.id).desc()) \
      .limit(10).all()
 
-    reviewed = [r for r in my_ratings if (r.review or '').strip()]
-    stats = {'rated': len(my_ratings), 'watchlist': len(my_watchlist), 'reviews': len(reviewed),
-             'avg': round(sum(r.rating for r in my_ratings) / len(my_ratings) / 2, 1) if my_ratings else None}
+    stats = {'rated': rated, 'reviews': reviewed, 'watchlist': watch_count,
+             'avg': round(float(average) / 2, 1) if average is not None else None}
 
     try:
         recommendations = recs.recommend_for_user(uid, limit=12)
@@ -277,7 +294,8 @@ def index():
     like_counts, liked_rating_ids = get_feed_like_meta(uid, community_feed)
 
     return render_template('index.html',
-                           recent_ratings=my_ratings,
+                           recent_ratings=my_ratings, rating_page=rating_page, rating_pages=rating_pages,
+                           watch_page=watch_page, watch_pages=watch_pages,
                            community_feed=community_feed,
                            watchlist=my_watchlist,
                            top_movies=top_movies,
@@ -663,14 +681,21 @@ def admin_panel():
                        'pct': round(dist[s] * 100 / total_ratings) if total_ratings else 0} for s in range(5, 0, -1)])
 
 
+def locked_admin_ids():
+    """Serialize role changes and account removal against the current admin roster."""
+    rows = (db.session.query(User.id).filter_by(is_admin=True)
+            .order_by(User.id).with_for_update().all())
+    return {uid for uid, in rows}
+
+
 @app.route('/admin/toggle_admin/<int:user_id>', methods=['POST'])
 def toggle_admin(user_id):
-    if not session.get('is_admin'):
+    if not session.get('is_admin') or session.get('user_id') not in locked_admin_ids():
         return redirect(url_for('index'))
     if user_id == session.get('user_id'):
         flash('You cannot change your own admin role.', 'error')
         return redirect(url_for('admin_panel') + '#users')
-    user = db.session.get(User, user_id)
+    user = User.query.filter_by(id=user_id).populate_existing().with_for_update().first()
     if not user:
         flash('User not found.', 'error')
         return redirect(url_for('admin_panel') + '#users')
@@ -682,9 +707,10 @@ def toggle_admin(user_id):
 
 @app.route('/admin/delete_user/<int:user_id>', methods=['POST'])
 def delete_user(user_id):
-    if not session.get('is_admin') or user_id == session['user_id']:
+    if (not session.get('is_admin') or user_id == session['user_id']
+            or session['user_id'] not in locked_admin_ids()):
         return redirect(url_for('admin_panel'))
-    user = db.session.get(User, user_id)
+    user = User.query.filter_by(id=user_id).populate_existing().with_for_update().first()
     if user:
         purge_user(user)
         flash('User deleted.', 'success')
@@ -717,7 +743,8 @@ def delete_account():
     if request.form.get('confirm_username', '') != user.username:
         flash('That username did not match, so your account was not deleted.', 'error')
         return back
-    if user.is_admin and User.query.filter_by(is_admin=True).count() <= 1:
+    admins = locked_admin_ids()
+    if admins == {user.id}:
         flash('You are the only admin. Make another user an admin before deleting this account.', 'error')
         return back
     try:

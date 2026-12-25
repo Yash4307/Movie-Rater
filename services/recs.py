@@ -2,7 +2,7 @@
 (scripts/build_similarity.py) into movie_similarity, so this is just a few SQL reads."""
 from collections import defaultdict
 
-from models import MovieCache, MovieRating, MovieSimilarity, db
+from models import MovieCache, MovieRating, MovieLensPopularity, MovieSimilarity, db
 from services import movies
 
 # Chosen from the offline evaluation (scripts/evaluate.py): "people who liked X also liked Y" neighbours
@@ -40,7 +40,11 @@ def _cards(ids):
 
 
 def taste_profile(user_id, top=5):
-    ratings = MovieRating.query.filter_by(user_id=user_id).all()
+    ratings = MovieRating.query.filter_by(user_id=user_id).with_entities(MovieRating.rating, MovieRating.genres).all()
+    return _taste_from_ratings(ratings, top)
+
+
+def _taste_from_ratings(ratings, top=5):
     weights = defaultdict(float)
     for r in ratings:
         w = (r.rating - NEUTRAL) / 4.5
@@ -57,7 +61,7 @@ def _popular_in_genres(genres, exclude, limit):
     out = []
     for g in genres:
         rows = (MovieCache.query.filter(MovieCache.genres.like(f'%{g}%'))
-                .order_by(MovieCache.tmdb_rating.desc()).limit(limit * 3).all())
+                .order_by(MovieCache.tmdb_rating.desc(), MovieCache.movie_id).limit(limit * 3).all())
         for r in rows:
             if r.movie_id not in exclude and all(r.movie_id != o['id'] for o in out):
                 card = movies.movie_card(r)
@@ -67,11 +71,29 @@ def _popular_in_genres(genres, exclude, limit):
 
 
 def recommend_for_user(user_id, limit=12):
-    ratings = MovieRating.query.filter_by(user_id=user_id).all()
+    ratings = MovieRating.query.filter_by(user_id=user_id).with_entities(
+        MovieRating.movie_id, MovieRating.rating, MovieRating.movie_title, MovieRating.genres).all()
+    return rank_profile(ratings, limit)
+
+
+def _starter_picks(exclude, limit):
+    query = MovieCache.query.join(MovieLensPopularity, MovieLensPopularity.movie_id == MovieCache.movie_id)
+    if exclude:
+        query = query.filter(~MovieCache.movie_id.in_(exclude))
+    top = query.order_by(MovieLensPopularity.likes.desc(), MovieCache.movie_id).limit(limit).all()
+    cards = [dict(movies.movie_card(r), reason='Popular with MovieLens raters') for r in top]
+    if len(cards) < limit:
+        skip = set(exclude) | {r.movie_id for r in top}
+        fallback = MovieCache.query.filter(~MovieCache.movie_id.in_(skip)).order_by(
+            MovieCache.popularity.desc(), MovieCache.movie_id).limit(limit - len(cards))
+        cards.extend(dict(movies.movie_card(r), reason='Popular in the catalog') for r in fallback)
+    return cards
+
+
+def rank_profile(ratings, limit=12):
     rated = {r.movie_id: r for r in ratings}
     if not rated:
-        top = MovieCache.query.order_by(MovieCache.tmdb_rating.desc(), MovieCache.popularity.desc()).limit(limit).all()
-        return [dict(movies.movie_card(r), reason='Popular with everyone') for r in top]
+        return _starter_picks(set(), limit)
 
     weights = {mid: (r.rating - NEUTRAL) / 4.5 for mid, r in rated.items()}
     denom = sum(abs(w) for w in weights.values()) or 1.0
@@ -90,12 +112,13 @@ def recommend_for_user(user_id, limit=12):
     # content, so they are ranked among themselves and slotted in regularly instead of being buried.
     covered = {c: CONTENT_WEIGHT * content[c] + COLLAB_WEIGHT * collab[c] for c in collab}
     fresh = {c: v for c, v in content.items() if c not in collab}
-    main_ids = [c for c, s in sorted(covered.items(), key=lambda kv: -kv[1]) if s > 0]
-    fresh_ids = [c for c, s in sorted(fresh.items(), key=lambda kv: -kv[1]) if s > 0]
+    main_ids = [c for c, s in sorted(covered.items(), key=lambda kv: (-kv[1], kv[0])) if s > 0]
+    fresh_ids = [c for c, s in sorted(fresh.items(), key=lambda kv: (-kv[1], kv[0])) if s > 0]
     ids = interleave(main_ids, fresh_ids, FRESH_EVERY)[:limit * 2]
 
     out = []
     for cid, card in _cards(ids):
+        card['content_only'] = cid in fresh
         src = because.get(cid)
         if src and src[1] in rated:
             r = rated[src[1]]
@@ -107,9 +130,11 @@ def recommend_for_user(user_id, limit=12):
             break
 
     if len(out) < limit:  # catalog too small / new user: fill from favourite genres
-        top_genres = [g['genre'] for g in taste_profile(user_id)['top_genres'][:3]]
+        top_genres = [g['genre'] for g in _taste_from_ratings(ratings)['top_genres'][:3]]
         exclude = set(rated) | {o['id'] for o in out}
         out.extend(_popular_in_genres(top_genres, exclude, limit)[:limit - len(out)])
+    if len(out) < limit:
+        out.extend(_starter_picks(set(rated) | {c['id'] for c in out}, limit - len(out)))
     return out
 
 
@@ -118,7 +143,7 @@ def similar_to(movie_id, limit=10):
     score = defaultdict(float)
     for r in MovieSimilarity.query.filter_by(movie_id=movie_id).all():
         score[r.similar_id] += (SIMILAR_CONTENT_WEIGHT if r.source == 'content' else 1 - SIMILAR_CONTENT_WEIGHT) * r.score
-    best = [i for i, _ in sorted(score.items(), key=lambda kv: -kv[1])[:limit]]
+    best = [i for i, _ in sorted(score.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]]
     cards = [c for _, c in _cards(best)]
     if cards:
         return cards

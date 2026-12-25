@@ -3,11 +3,13 @@
 We deliberately do NOT show prices. TMDB/JustWatch say which platform carries a title but not
 which plan tier includes it, and plan prices change often. Users pick their own plan on the
 platform's site."""
+import base64
+import zlib
 import json
 import logging
 from datetime import timedelta
 
-from models import Watchlist, WatchProviderCache, db, utcnow
+from models import MovieCache, Watchlist, WatchProviderCache, db, utcnow
 from services import movies
 from services.movies import _tmdb, img
 
@@ -63,26 +65,40 @@ def _normalize(raw):
     return out
 
 
-def _fetch_country(row, country):
-    """Cached per (movie, country) for 24h in MySQL."""
-    cached = WatchProviderCache.query.filter_by(movie_id=row.movie_id, country=country).first()
-    if cached and utcnow() - cached.fetched_at < TTL:
-        return json.loads(cached.payload)
+def _cached_rows(ids, country):
+    rows = WatchProviderCache.query.filter(WatchProviderCache.movie_id.in_(ids),
+                                           WatchProviderCache.country.in_(('*', country))).all()
+    return {(r.movie_id, r.country): r for r in rows}
+
+
+def _fetch_country(row, country, cache):
+    # '*' holds the full response. Older country rows remain usable during outages.
+    full = cache.get((row.movie_id, '*'))
+    legacy = cache.get((row.movie_id, country))
+    previous = json.loads(legacy.payload) if legacy else {}
+    if full:
+        regions = json.loads(zlib.decompress(base64.b64decode(full.payload)))
+        previous = regions.get(country, {})
+        if utcnow() - full.fetched_at < TTL:
+            return previous
+    elif legacy and utcnow() - legacy.fetched_at < TTL:
+        return previous
     data = _tmdb(f'/movie/{row.tmdb_id}/watch/providers') if row.tmdb_id else None
     if data is None:
-        return json.loads(cached.payload) if cached else {}  # stale beats nothing
-    raw = (data.get('results') or {}).get(country, {})
+        return previous
+    regions = data.get('results') or {}
+    packed = zlib.compress(json.dumps(regions, separators=(',', ':')).encode())
     try:
-        if cached is None:
-            cached = WatchProviderCache(movie_id=row.movie_id, country=country, payload='{}')
-            db.session.add(cached)
-        cached.payload = json.dumps(raw)
-        cached.fetched_at = utcnow()
+        if full is None:
+            full = WatchProviderCache(movie_id=row.movie_id, country='*')
+            db.session.add(full)
+        full.payload = base64.b64encode(packed).decode('ascii')
+        full.fetched_at = utcnow()
         db.session.commit()
     except Exception:
         db.session.rollback()
         log.warning('Could not cache providers for %s', row.movie_id)
-    return raw
+    return regions.get(country, {})
 
 
 def _names(providers):
@@ -107,7 +123,11 @@ def get_watch_options(ref, country='IN'):
     row = movies.ensure_row(ref)
     if row is None:
         return None
-    options = _normalize(_fetch_country(row, country))
+    return _watch_options(row, country, _cached_rows([row.movie_id], country))
+
+
+def _watch_options(row, country, cache):
+    options = _normalize(_fetch_country(row, country, cache))
     return {'movie_id': row.movie_id, 'title': row.title, 'country': country, **options,
             'summary': summarize(options), 'plan_note': PLAN_NOTE, 'attribution': ATTRIBUTION}
 
@@ -116,9 +136,13 @@ def optimize_watchlist(user_id, country='IN', cap=25):
     """Fewest subscriptions that cover the most of this user's watchlist (greedy set cover)."""
     items = (Watchlist.query.filter_by(user_id=user_id)
              .order_by(Watchlist.added_at.desc()).limit(cap).all())
+    ids = [item.movie_id for item in items]
+    cache = _cached_rows(ids, country)
+    rows = {r.movie_id: r for r in MovieCache.query.filter(MovieCache.movie_id.in_(ids))}
     free_titles, coverage, titles, rent_buy, unavailable = [], {}, {}, [], []
     for it in items:
-        opts = get_watch_options(it.movie_id, country)
+        row = rows.get(it.movie_id) or movies.ensure_row(it.movie_id)
+        opts = _watch_options(row, country, cache) if row else None
         if opts is None:
             unavailable.append(it.movie_title)
             continue

@@ -215,7 +215,7 @@ def test_fresh_database_is_built_by_migrations(tmp_path):
     assert {'users', 'movie_ratings', 'watchlist', 'review_likes', 'user_prefs', 'movie_cache',
             'movie_similarity', 'watch_provider_cache', 'alembic_version'} <= names
     with sqlite3.connect(path) as c:
-        assert c.execute('SELECT version_num FROM alembic_version').fetchall() == [(appmod.BASELINE_REVISION,)]
+        assert c.execute('SELECT version_num FROM alembic_version').fetchall() == [('72cac3f705af',)]
     run_app_process(path, 'import app')                              # starting again is a no-op, not an error
 
 
@@ -228,7 +228,7 @@ def test_database_created_before_migrations_is_adopted(tmp_path):
     assert {'user_prefs', 'movie_cache', 'alembic_version'} <= table_names(path)      # missing tables were added
     with sqlite3.connect(path) as c:
         assert c.execute('SELECT username FROM users').fetchall() == [('old',)]       # existing data untouched
-        assert c.execute('SELECT version_num FROM alembic_version').fetchall() == [(appmod.BASELINE_REVISION,)]
+        assert c.execute('SELECT version_num FROM alembic_version').fetchall() == [('72cac3f705af',)]
 
 
 def test_proxy_headers_are_trusted_only_on_render_or_when_asked(tmp_path):

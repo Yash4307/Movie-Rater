@@ -22,19 +22,33 @@ Trained offline (`scripts/train.py`), stored in the database, and only *read* by
 - **Content model:** TF-IDF over genres, keywords, director/cast and plot, compared with cosine similarity. Works for every movie, including new releases.
 - **Collaborative model:** "people who rated both movies 4+ stars" item-item similarity, learned from your users' ratings plus the MovieLens `ml-latest-small` dataset (so it works before the site has many users).
 - **Blend:** collaborative-heavy for personal recommendations (30% content / 70% co-liked). Movies with no collaborative data (new releases, regional films) are ranked by content and slotted in every third place so they are not buried. "Movies like this one" leads with content (70/30) so it looks like the movie.
-- **Evaluation** (`scripts/evaluate.py`): 5-fold, leave-one-out. For each held-out user, hide one loved movie and check whether it appears in the top 10. Every method ranks the same candidate pool, and results come with a 95% margin of error.
+- **New accounts:** The starter list orders catalog movies by the number of four-star-or-higher MovieLens ratings. Cards label this source explicitly. If that list runs out, the app fills from catalog popularity. Community counts, reviews, and user statistics come exclusively from registered accounts.
 
-| Method | HitRate@10 |
-|---|---|
-| random | 3.7% |
-| content only | 26.8% |
-| first blend (rating-centred collaborative) | 31.3% |
-| rating-centred collaborative | 33.7% |
-| **popularity baseline** | **36.4%** |
-| co-liked collaborative | 46.8% |
-| **current blend** | **47.3%** |
+## Architecture
 
-_545 MovieLens users, about 309 candidate movies, margin of error about ±2.7 points._ The blend beats the popularity baseline by about 11 points; the earlier blend did not. Limits: the test can only judge movies MovieLens has ratings for, so it says little about brand-new releases.
+The browser calls Flask on Render. Dashboard reads use TiDB aggregates and pages of 24 ratings or watchlist entries. Streaming availability comes from TMDB/JustWatch and is cached once per movie for 24 hours across regions. The watchlist planner bulk-loads cached entries. The web process uses a four-connection pool with a bounded wait, connection recycling and a liveness check on checkout.
+
+The scheduled GitHub Actions job verifies the pinned MovieLens ZIP, seeds TMDB metadata, and computes similarities in blocks of 128 movies. It retains up to 20 neighbours per movie and source. Both link sets and the MovieLens starter counts are published in one TiDB transaction. An unusable dataset, empty model or failed write leaves the previous recommendations available.
+
+## Reproduce the live ranking benchmark
+
+From the repository root, use Python 3.11 and the pinned training dependencies.
+
+```shell
+python -m pip install -r requirements-ml.txt
+python scripts/benchmark.py --output benchmark-results.json
+```
+
+The script verifies the vendored archive and builds an isolated in-memory SQLite catalog from the first 600 MovieLens movies with TMDB IDs, ordered by numeric MovieLens ID. It uses only public titles, genres and ratings. Five user-disjoint folds and seed 7 determine the split and the single hidden liked movie per eligible user. The live ranking function and the training-fold popularity baseline both choose from all unseen catalog movies. Popularity orders by training rating count. The live ranker uses the same interleaving and fallback rules as the dashboard.
+
+| Metric | Result |
+|---|---:|
+| Live HitRate@10 | 44.47% (221/497 users) |
+| Popularity HitRate@10 | 45.07% (224/497 users) |
+| Catalog coverage | 49.50% (297/600 movies) |
+| Content-only picks among displayed cards | 30.18% (1,500/4,970 slots) |
+
+Popularity recovered three more held-out movies on this catalog. The fixed subset emphasizes earlier MovieLens titles and has much less metadata than the deployed TMDB catalog. These measurements describe offline MovieLens users. Production app accounts and ratings never enter the benchmark. [Machine-readable results](benchmark-results.json)
 
 ## Tech stack
 

@@ -94,6 +94,13 @@
     {% if watchlist %}
     <div class="grid">{% for item in watchlist %}{{ poster_card(item.movie_id, item.movie_title, item.poster_url, 'Added ' ~ item.added_at.strftime('%b %d'), removable=true) }}{% endfor %}</div>
     {% else %}<p class="empty">Your watchlist is empty. Open any movie and tap "Watchlist".</p>{% endif %}
+    {% if watch_pages > 1 %}
+    <nav class="pagination" aria-label="Watchlist pages">
+      {% if watch_page > 1 %}<a class="btn btn-ghost btn-sm" href="{{ url_for('index', rating_page=rating_page, watch_page=watch_page - 1, _anchor='watchlist') }}">Previous</a>{% endif %}
+      <span>Page {{ watch_page }} of {{ watch_pages }}</span>
+      {% if watch_page < watch_pages %}<a class="btn btn-ghost btn-sm" href="{{ url_for('index', rating_page=rating_page, watch_page=watch_page + 1, _anchor='watchlist') }}">Next</a>{% endif %}
+    </nav>
+    {% endif %}
   </div>
 </section>
 
@@ -113,6 +120,13 @@
       {% endfor %}
     </div>
     {% else %}<p class="empty">You haven't rated any movies yet. Use the search bar to find one.</p>{% endif %}
+    {% if rating_pages > 1 %}
+    <nav class="pagination" aria-label="Ratings pages">
+      {% if rating_page > 1 %}<a class="btn btn-ghost btn-sm" href="{{ url_for('index', rating_page=rating_page - 1, watch_page=watch_page, _anchor='ratings') }}">Previous</a>{% endif %}
+      <span>Page {{ rating_page }} of {{ rating_pages }}</span>
+      {% if rating_page < rating_pages %}<a class="btn btn-ghost btn-sm" href="{{ url_for('index', rating_page=rating_page + 1, watch_page=watch_page, _anchor='ratings') }}">Next</a>{% endif %}
+    </nav>
+    {% endif %}
   </div>
 </section>
 

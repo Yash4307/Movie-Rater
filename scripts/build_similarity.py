@@ -16,7 +16,7 @@ import csv
 import json
 import os
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import numpy as np
 from scipy import sparse
@@ -26,14 +26,13 @@ from sklearn.preprocessing import normalize
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import scripts._boot  # noqa: F401,E402
 from app import app  # noqa: E402
-from models import MovieCache, MovieRating, MovieSimilarity, db  # noqa: E402
+from models import MovieCache, MovieRating, MovieLensPopularity, MovieSimilarity, db  # noqa: E402
 
 TOP_K = 20                 # similar movies stored per movie, per source
 CONTENT_MIN = 0.08         # ignore weaker content matches
 COLLAB_MIN = 0.05
 BLOCK_WEIGHTS = {'genres': 0.20, 'keywords': 0.25, 'people': 0.15, 'overview': 0.40}
 COLLAB_SHRINK = 5.0        # pairs backed by few shared raters are pulled toward zero
-MAX_DENSE_ITEMS = 6000     # n x n matrices; keep the catalog below this on a laptop
 
 
 def _cast(row):
@@ -43,13 +42,11 @@ def _cast(row):
         return []
 
 
-def content_matrix(rows):
-    """n x n content similarity (float32, zero diagonal) for the given MovieCache rows."""
+def content_features(rows):
+    """Build sparse weighted TF-IDF features, one row per catalog movie."""
     n = len(rows)
     if n < 3:
         raise ValueError('Need at least 3 movies in movie_cache; run scripts/seed_catalog.py first.')
-    if n > MAX_DENSE_ITEMS:
-        raise ValueError(f'{n} movies is more than {MAX_DENSE_ITEMS}; seed a smaller catalog.')
 
     def tokens(r):
         decade = f'decade:{r.year[:3]}0s' if r.year and r.year.isdigit() else ''
@@ -72,10 +69,27 @@ def content_matrix(rows):
                           sublinear_tf=True, max_features=30000),
     }
     # sqrt(weight) scaling makes the dot product a weighted sum of the per-block cosines
-    X = sparse.hstack([np.sqrt(BLOCK_WEIGHTS[k]) * blocks[k] for k in BLOCK_WEIGHTS]).tocsr()
-    S = (X @ X.T).toarray().astype(np.float32)
-    np.fill_diagonal(S, 0)
-    return S
+    return sparse.hstack([np.sqrt(BLOCK_WEIGHTS[k]) * blocks[k] for k in BLOCK_WEIGHTS]).tocsr()
+
+
+def similarity_blocks(features, support=None, batch_size=128):
+    for start in range(0, features.shape[0], batch_size):
+        stop = start + batch_size
+        scores = (features[start:stop] @ features.T).toarray()
+        if support is not None:
+            counts = (support[start:stop] @ support.T).toarray()
+            scores *= counts / (counts + COLLAB_SHRINK)
+            scores[counts < 2] = 0
+            np.maximum(scores, 0, out=scores)
+        indices = np.arange(len(scores))
+        scores[indices, start + indices] = 0
+        yield start, scores.astype(np.float32)
+
+
+def content_matrix(rows):
+    if len(rows) > 6000:
+        raise ValueError("Dense diagnostic evaluation supports up to 6000 catalog movies.")
+    return np.vstack([scores for _, scores in similarity_blocks(content_features(rows))])
 
 
 def read_movielens(folder, tmdb_to_movie, max_users=None, min_ratings=5):
@@ -113,8 +127,8 @@ def app_ratings():
 LIKED = 8   # 4 stars or more (ratings are 1-10)
 
 
-def collab_matrix(ids, triples, min_user_ratings=2, mode='centered'):
-    """n x n item-item similarity aligned to `ids`; None if too little data.
+def collab_features(ids, triples, min_user_ratings=2, mode='centered'):
+    """Return normalized item features and co-rating indicators, or None for sparse input.
     mode='centered': cosine on mean-centred ratings (uses dislikes too).
     mode='likes'   : cosine on 'rated 4+ stars' only (co-liked movies), which often ranks better for top-N."""
     index = {m: i for i, m in enumerate(ids)}
@@ -134,12 +148,13 @@ def collab_matrix(ids, triples, min_user_ratings=2, mode='centered'):
     M = sparse.csr_matrix((vals, (rr, cc)), shape=shape)
     B = sparse.csr_matrix((np.ones(len(rr)), (rr, cc)), shape=shape)
     Mn = normalize(M, axis=0)
-    S = (Mn.T @ Mn).toarray()
-    C = (B.T @ B).toarray()                     # how many users rated both items
-    S = S * (C / (C + COLLAB_SHRINK))
-    S[C < 2] = 0                                # never trust a pair seen by a single user
-    np.fill_diagonal(S, 0)
-    return np.clip(S, 0, None).astype(np.float32)
+    return Mn.T.tocsr(), B.T.tocsr()
+
+
+def collab_matrix(ids, triples, min_user_ratings=2, mode='centered'):
+    features = collab_features(ids, triples, min_user_ratings, mode)
+    if features is not None:
+        return np.vstack([scores for _, scores in similarity_blocks(*features)])
 
 
 def truncate_topk(S, k=TOP_K, min_score=0.0):
@@ -153,10 +168,15 @@ def truncate_topk(S, k=TOP_K, min_score=0.0):
     return out
 
 
-def top_pairs(ids, S, source, min_score):
-    T = truncate_topk(S, TOP_K, min_score)
-    rows, cols = np.nonzero(T)
-    return [(ids[i], ids[j], float(T[i, j]), source) for i, j in zip(rows, cols)]
+def batch_pairs(ids, features, source, min_score):
+    pairs = []
+    for start, scores in similarity_blocks(*features):
+        # Stable movie-ID order resolves ties at the cutoff identically across batches.
+        for offset, row in enumerate(scores):
+            eligible = np.flatnonzero(row >= min_score)
+            best = eligible[np.argsort(-row[eligible], kind='stable')[:TOP_K]]
+            pairs.extend((ids[start + offset], ids[j], float(row[j]), source) for j in best)
+    return pairs
 
 
 def _replace_source(source, pairs):
@@ -167,23 +187,25 @@ def _replace_source(source, pairs):
 
 
 def run(movielens, max_ml_users=None, collab_mode='likes'):
-    """Trains both similarity tables. Returns a dict of numbers for the report."""
-    rows = MovieCache.query.all()
-    ids = [r.movie_id for r in rows]
-    stats = {'catalog': len(ids)}
-
+    """Train the similarity sources and the MovieLens cold-start list."""
+    rows = MovieCache.query.order_by(MovieCache.movie_id).all()
     tmdb_to_movie = {r.tmdb_id: r.movie_id for r in rows if r.tmdb_id}
     ml = read_movielens(movielens, tmdb_to_movie, max_users=max_ml_users)
     if not ml:
         raise ValueError('No usable MovieLens ratings overlap the catalog.')
+    return publish(rows, ml, app_ratings(), collab_mode)
+
+
+def publish(rows, ml, triples, collab_mode='likes'):
+    ids = [r.movie_id for r in rows]
+    stats = {'catalog': len(ids)}
     stats['ml_ratings'] = len(ml)
     stats['ml_users'] = len({u for u, _, _ in ml})
     stats['ml_movies'] = len({m for _, m, _ in ml})
-    triples = app_ratings()
     stats['app_ratings'] = len(triples)
-    content = top_pairs(ids, content_matrix(rows), 'content', CONTENT_MIN)
-    matrix = collab_matrix(ids, triples + ml, mode=collab_mode)
-    collab = top_pairs(ids, matrix, 'collab', COLLAB_MIN) if matrix is not None else []
+    content = batch_pairs(ids, (content_features(rows),), 'content', CONTENT_MIN)
+    features = collab_features(ids, triples + ml, mode=collab_mode)
+    collab = batch_pairs(ids, features, 'collab', COLLAB_MIN) if features is not None else []
 
     models = {'content': content, 'collab': collab}
     for source, pairs in models.items():
@@ -192,7 +214,14 @@ def run(movielens, max_ml_users=None, collab_mode='likes'):
         stats[f'{source}_pairs'] = len(pairs)
         stats[f'{source}_covered'] = len({a for a, *_ in pairs})
 
+    likes = Counter(movie for _, movie, rating in ml if rating >= LIKED)
+    stats['starter_movies'] = len(likes)
+    if not likes:
+        raise ValueError('No liked MovieLens movies for cold-start recommendations.')
     try:
+        MovieLensPopularity.query.delete()
+        db.session.bulk_insert_mappings(MovieLensPopularity, [
+            {'movie_id': movie, 'likes': count} for movie, count in likes.items()])
         for source, pairs in models.items():
             _replace_source(source, pairs)
             if MovieSimilarity.query.filter_by(source=source).count() != len(pairs):

@@ -289,7 +289,7 @@ dialog.confirm::backdrop { background: rgba(4, 4, 6, .75); }
   body.nav-open .scrim { display: block; position: fixed; inset: 0; z-index: 110; background: rgba(0,0,0,.6); }
   .menu-btn { display: grid; }
   .topbar { padding: 0 14px; } .content { padding: 18px 14px 56px; }
-  .user-chip span { display: none; } .user-chip { padding: 4px; }
+  .user-chip > span:not(.avatar) { display: none; } .user-chip { padding: 4px; min-height: 44px; min-width: 44px; justify-content: center; }
   .md-head { grid-template-columns: 1fr; padding: 22px; } .md-poster { max-width: 150px; }
   .md-body { padding: 20px 18px 26px; } .prov-group { grid-template-columns: 1fr; gap: 2px; } .prov-label { padding-top: 0; }
   .modal { padding: 0; } .dialog { border-radius: 0; min-height: 100%; }
@@ -388,4 +388,24 @@ dialog.confirm::backdrop { background: rgba(4, 4, 6, .75); }
   .tagline, .flip .tagline { font-size: 2.3rem; } .tagline .w { display: inline-block; margin-right: .25em; }
   .auth-top { padding: 16px 20px; } .auth-card { padding: 26px 22px; } .tagline-sub { font-size: .95rem; }
   .vig, .clap, .popcorn, .strip.b { display: none !important; } .projector, .beam, .dust { display: none; }
+}
+
+.pagination { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
+.main, .split > *, .admin-grid > *, .search { min-width: 0; }
+@media (max-width: 900px) {
+  .app, .split, .admin-grid { grid-template-columns: minmax(0, 1fr); }
+  .sidebar { max-width: 88vw; }
+}
+@media (max-width: 560px) {
+  .topbar { gap: 8px; padding-inline: 12px; }
+  .topbar-spacer { display: none; }
+  .search input { padding-right: 8px; font-size: 1rem; }
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 10px; }
+  .row { grid-auto-columns: clamp(124px, 39vw, 160px); gap: 10px; }
+  .feed-item { grid-template-columns: 48px minmax(0, 1fr); gap: 10px; }
+  .feed-review, .review-item, .hero-copy, .opt-step { overflow-wrap: anywhere; }
+  .hero-copy { right: 18px; }
+  .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .filter-line .select { max-width: 100%; }
+  .search-results { position: fixed; top: var(--top-h); left: 12px; right: 12px; }
 }

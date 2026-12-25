@@ -1,0 +1,15 @@
+{
+  "seed": 7,
+  "folds": 5,
+  "catalog": 600,
+  "users_tested": 497,
+  "live_hits": 221,
+  "popularity_hits": 224,
+  "live_hitrate_at_10": 0.44466800804828976,
+  "popularity_hitrate_at_10": 0.4507042253521127,
+  "unique_recommended": 297,
+  "catalog_coverage": 0.495,
+  "displayed": 4970,
+  "content_only_slots": 1500,
+  "content_only_share": 0.30181086519114686
+}

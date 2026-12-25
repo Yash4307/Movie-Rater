@@ -76,6 +76,9 @@ def test_pipeline_learns_the_clusters(world):
     stats = bs.run(movielens=ml)
     assert stats['catalog'] == 120 and stats['content_pairs'] > 0 and stats['collab_pairs'] > 0
     assert stats['ml_users'] == 200 and stats['ml_movies'] == 120          # unmapped MovieLens row ignored
+    cold = recs.recommend_for_user(12345, 10)
+    assert len(cold) == 10 and all(c['reason'] == 'Popular with MovieLens raters' for c in cold)
+    assert MovieRating.query.count() == 0 and User.query.count() == 0
     some = next(m for m, c in clusters.items() if c == 'crime')
     top = [r.similar_id for r in MovieSimilarity.query.filter_by(movie_id=some, source='content')
            .order_by(MovieSimilarity.score.desc()).limit(10)]
@@ -110,6 +113,7 @@ def test_evaluation_beats_popularity(world):
 def test_failed_rebuild_preserves_both_models(world, monkeypatch, failure):
     clusters, ml = world
     first, second = sorted(clusters)[:2]
+    db.session.add(bs.MovieLensPopularity(movie_id=first, likes=777))
     for source in ('content', 'collab'):
         db.session.add(MovieSimilarity(movie_id=first, similar_id=second, source=source, score=0.125))
     db.session.commit()
@@ -118,13 +122,13 @@ def test_failed_rebuild_preserves_both_models(world, monkeypatch, failure):
         monkeypatch.setattr(bs, 'read_movielens', lambda *args, **kwargs: [])
         message = 'No usable MovieLens'
     elif failure == 'no_collab':
-        monkeypatch.setattr(bs, 'collab_matrix', lambda *args, **kwargs: None)
+        monkeypatch.setattr(bs, 'collab_features', lambda *args, **kwargs: None)
         message = 'No collab links'
     else:
         insert = db.session.bulk_insert_mappings
 
         def fail_collab_insert(model, mappings):
-            if mappings[0]['source'] == 'collab':
+            if model is MovieSimilarity and mappings[0]['source'] == 'collab':
                 assert MovieSimilarity.query.filter_by(source='content').count() > 1
                 raise RuntimeError('simulated insert failure')
             insert(model, mappings)
@@ -135,6 +139,7 @@ def test_failed_rebuild_preserves_both_models(world, monkeypatch, failure):
     with pytest.raises((ValueError, RuntimeError), match=message):
         bs.run(movielens=ml)
     db.session.remove()
+    assert [(r.movie_id, r.likes) for r in bs.MovieLensPopularity.query] == [(first, 777)]
     assert {(r.source, r.movie_id, r.similar_id, r.score) for r in MovieSimilarity.query} == {
         (source, first, second, 0.125) for source in ('content', 'collab')
     }
@@ -190,3 +195,14 @@ def test_similar_movies_lead_with_content_neighbours(world):
         db.session.add(MovieSimilarity(movie_id=me, similar_id=i, score=s, source='collab'))
     db.session.commit()
     assert [c['id'] for c in recs.similar_to(me, 4)] == [c1, c2, k1, k2]
+
+
+def test_similarity_batches_match_dense_cosines_across_boundary():
+    import numpy as np
+    from scipy import sparse
+    features = sparse.eye(135, format='csr') + sparse.csr_matrix(np.ones((135, 135)) / 100)
+    blocks = list(bs.similarity_blocks(features))
+    assert [start for start, _ in blocks] == [0, 128]
+    expected = (features @ features.T).toarray()
+    np.fill_diagonal(expected, 0)
+    np.testing.assert_allclose(np.vstack([scores for _, scores in blocks]), expected, rtol=1e-6)

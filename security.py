@@ -100,15 +100,13 @@ def mysql_engine_options(env=None):
     (e.g. Aiven's), DB_SSL_VERIFY=0 falls back to encrypted-but-unverified, DB_SSL=0 turns TLS off
     (only for a local database)."""
     env = os.environ if env is None else env
-    options = {'pool_pre_ping': True, 'pool_recycle': 280, 'pool_size': 5, 'max_overflow': 2}
+    options = {'pool_pre_ping': True, 'pool_recycle': 280, 'pool_size': 4, 'max_overflow': 0,
+               'pool_timeout': 8, 'pool_use_lifo': True}
     if env.get('DB_SSL', '1') == '0':
         return options
     ca = env.get('DB_SSL_CA')
     if not ca and env.get('DB_SSL_VERIFY', '1') != '0':
-        try:
-            import certifi
-            ca = certifi.where()
-        except ImportError:
-            ca = None
+        import certifi
+        ca = certifi.where()
     options['connect_args'] = {'ssl': {'ca': ca}} if ca else {'ssl': {'ssl_mode': 'REQUIRED'}}
     return options

@@ -43,7 +43,7 @@
       {% endblock %}
       <span class="topbar-spacer"></span>
       <button class="icon-btn" id="themeToggle" type="button" aria-label="Toggle light/dark theme"><i class="fas fa-sun"></i></button>
-      <a class="user-chip" href="{{ url_for('user_profile', username=session.username) }}">{{ avatar(session.username) }}<span>{{ session.username }}</span></a>
+      <a class="user-chip" aria-label="Profile for {{ session.username }}" href="{{ url_for('user_profile', username=session.username) }}">{{ avatar(session.username) }}<span>{{ session.username }}</span></a>
     </header>
     <main class="content">{% block content %}{% endblock %}</main>
     <footer class="site-footer">

@@ -305,7 +305,7 @@
   async function refreshPartials() {
     if (!$('[data-refresh]')) return;
     try {
-      const html = await (await fetch(location.pathname, { credentials: 'same-origin' })).text();
+      const html = await (await fetch(location.pathname + location.search, { credentials: 'same-origin' })).text();
       const doc = new DOMParser().parseFromString(html, 'text/html');
       $$('[data-refresh]').forEach((el) => {
         const fresh = doc.querySelector(`[data-refresh="${el.dataset.refresh}"]`);
